@@ -332,12 +332,20 @@ fn delete_paths(paths: Vec<String>, permanent: bool, progress: &mut Progress) ->
     #[cfg(not(target_os = "macos"))]
     let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|time| time.as_secs() as i64).unwrap_or(0) - 2;
     let mut outcome = DeleteOutcome { trashed: Vec::new(), failures: Vec::new(), cancelled: None };
+    // TEMPORARY delete timing log: tracking down why the delete dialog sometimes stays up far
+    // longer than recycling a few files should take. Remove once that is found.
+    let whole = Instant::now();
+    delete_timing_log(&format!("{} {} item(s)", if permanent { "Deleting" } else { "Recycling" }, paths.len()));
     // Count everything first, so the progress can say how far along it is.
+    let counting = Instant::now();
     let finished_at: Vec<u64> = paths.iter().map(|path| { progress.tally(Path::new(path)); progress.report.total_files }).collect();
+    delete_timing_log(&format!("  counting: {} ms, {} file(s)", counting.elapsed().as_millis(), progress.report.total_files));
     progress.begin();
     for (path, finished_at) in paths.into_iter().zip(finished_at) {
         if progress.cancelled() { break; }
+        let one = Instant::now();
         let result = if permanent { delete_permanently(&path, progress).map(|_| Vec::new()) } else { delete_entry(path.clone(), progress) };
+        delete_timing_log(&format!("  {} ms  {}{}", one.elapsed().as_millis(), path, result.as_ref().err().map(|error| format!("  FAILED: {}", error.replace('\n', " "))).unwrap_or_default()));
         // Like Explorer, a cancelled delete stops where it got to: an item it was partway through
         // isn't a failure, and Undo brings back whatever of it went to the trash.
         if progress.cancelled() && still_exists(Path::new(&path)) {
@@ -353,7 +361,17 @@ fn delete_paths(paths: Vec<String>, permanent: bool, progress: &mut Progress) ->
     if progress.cancelled() { outcome.cancelled = Some(CancelledAt { done_files: progress.report.done_files, total_files: progress.report.total_files }); }
     #[cfg(not(target_os = "macos"))]
     if !permanent { find_trashed_items(&mut outcome.trashed, started); }
+    delete_timing_log(&format!("  total: {} ms{}", whole.elapsed().as_millis(), if outcome.cancelled.is_some() { " (cancelled)" } else { "" }));
     outcome
+}
+
+// TEMPORARY: appends a line to the delete timing log (see delete_paths). Remove with it.
+fn delete_timing_log(line: &str) {
+    use std::io::Write;
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("rove-explorer-delete-timing.log")) {
+        let _ = writeln!(file, "[{stamp}] {line}");
+    }
 }
 
 fn delete_entry(path: String, progress: &mut Progress) -> Result<Vec<TrashedItem>, String> {
@@ -636,7 +654,10 @@ impl Progress {
 #[cfg(not(target_os = "macos"))]
 fn find_trashed_items(trashed: &mut [TrashedEntry], started: i64) {
     if trashed.is_empty() { return; }
-    let Ok(items) = trash::os_limited::list() else { return };
+    let listing = Instant::now(); // TEMPORARY delete timing log
+    let listed = trash::os_limited::list();
+    delete_timing_log(&format!("  listing the {TRASH_NAME}: {} ms, {}", listing.elapsed().as_millis(), listed.as_ref().map(|items| format!("{} items in it", items.len())).unwrap_or_else(|error| format!("failed: {error}"))));
+    let Ok(items) = listed else { return };
     for entry in trashed.iter_mut() {
         let root = comparable_path(Path::new(&entry.path));
         let inside = format!("{root}{}", std::path::MAIN_SEPARATOR);
