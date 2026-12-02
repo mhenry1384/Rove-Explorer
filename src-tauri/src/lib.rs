@@ -1100,25 +1100,142 @@ fn same_volume(paths: Vec<String>, dest_dir: String) -> bool {
     }
 }
 
+// "Edit in ..." opens text files with, in order: the textEditorPath in settings.json in the config folder
+// (next to folders.json; an optional textEditorName sets the menu label), Rove Notepad if it is registered
+// or installed, then the system editor (Notepad / TextEdit).
+struct TextEditor {
+    name: String,
+    path: Option<PathBuf>,
+}
+
+fn editor_name_from_path(path: &Path) -> String {
+    let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    stem.split(['-', '_', ' '])
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn configured_text_editor(app: &AppHandle) -> Option<TextEditor> {
+    let settings = app.path().app_config_dir().ok()?.join("settings.json");
+    let value: serde_json::Value = serde_json::from_str(&fs::read_to_string(settings).ok()?).ok()?;
+    let path = PathBuf::from(value.get("textEditorPath")?.as_str()?.trim());
+    if path.as_os_str().is_empty() || !path.exists() {
+        return None;
+    }
+    let name = value.get("textEditorName").and_then(|name| name.as_str()).map(str::trim).filter(|name| !name.is_empty());
+    Some(TextEditor { name: name.map(str::to_string).unwrap_or_else(|| editor_name_from_path(&path)), path: Some(path) })
+}
+
+#[cfg(target_os = "windows")]
+fn find_rove_notepad() -> Option<PathBuf> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+
+    fn read_string(root: HKEY, key: &str, value: &str) -> Option<String> {
+        let key: Vec<u16> = key.encode_utf16().chain(Some(0)).collect();
+        let value: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+        let value = if value.len() == 1 { PCWSTR::null() } else { PCWSTR(value.as_ptr()) };
+        let mut size = 0u32;
+        unsafe { RegGetValueW(root, PCWSTR(key.as_ptr()), value, RRF_RT_REG_SZ, None, None, Some(&mut size)) }.ok().ok()?;
+        let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+        unsafe { RegGetValueW(root, PCWSTR(key.as_ptr()), value, RRF_RT_REG_SZ, None, Some(buffer.as_mut_ptr().cast()), Some(&mut size)) }.ok().ok()?;
+        let length = buffer.iter().position(|&unit| unit == 0).unwrap_or(buffer.len());
+        Some(String::from_utf16_lossy(&buffer[..length]))
+    }
+
+    // The exe at the start of a command line such as `"C:\...\rove-notepad.exe" "%1"` or `C:\...\app.exe,0`.
+    fn exe_from_command(command: &str) -> Option<PathBuf> {
+        let command = command.trim();
+        let exe = if let Some(rest) = command.strip_prefix('"') {
+            &rest[..rest.find('"')?]
+        } else {
+            let end = command.to_ascii_lowercase().find(".exe")? + 4;
+            &command[..end]
+        };
+        Some(PathBuf::from(exe))
+    }
+
+    const EXE: &str = "rove-notepad.exe";
+    let roots = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE];
+    let mut candidates = Vec::new();
+    // Registered as an application (what Open With and file associations use).
+    for root in roots {
+        if let Some(command) = read_string(root, &format!("Software\\Classes\\Applications\\{EXE}\\shell\\open\\command"), "") {
+            candidates.extend(exe_from_command(&command));
+        }
+    }
+    // Installed with its installer, which records itself under the product name.
+    for (root, key) in [
+        (HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Rove Notepad"),
+        (HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Rove Notepad"),
+        (HKEY_LOCAL_MACHINE, "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Rove Notepad"),
+    ] {
+        if let Some(icon) = read_string(root, key, "DisplayIcon") {
+            candidates.extend(exe_from_command(&icon));
+        }
+        if let Some(location) = read_string(root, key, "InstallLocation") {
+            candidates.push(PathBuf::from(location.trim().trim_matches('"')).join(EXE));
+        }
+    }
+    // The installers' default folders.
+    for variable in ["LOCALAPPDATA", "ProgramFiles"] {
+        if let Some(base) = std::env::var_os(variable) {
+            candidates.push(PathBuf::from(base).join("Rove Notepad").join(EXE));
+        }
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+#[cfg(target_os = "macos")]
+fn find_rove_notepad() -> Option<PathBuf> {
+    let mut candidates = vec![PathBuf::from("/Applications/Rove Notepad.app")];
+    candidates.extend(dirs::home_dir().map(|home| home.join("Applications/Rove Notepad.app")));
+    candidates.into_iter().find(|path| path.is_dir())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn find_rove_notepad() -> Option<PathBuf> {
+    None
+}
+
+fn resolve_text_editor(app: &AppHandle) -> TextEditor {
+    configured_text_editor(app)
+        .or_else(|| find_rove_notepad().map(|path| TextEditor { name: "Rove Notepad".to_string(), path: Some(path) }))
+        .unwrap_or_else(|| TextEditor { name: if cfg!(target_os = "macos") { "TextEdit" } else { "Notepad" }.to_string(), path: None })
+}
+
+// The editor's name, for the "Edit in ..." menu item.
 #[tauri::command]
-fn edit_in_text_editor(paths: Vec<String>) -> Result<(), String> {
+fn text_editor_name(app: AppHandle) -> String {
+    resolve_text_editor(&app).name
+}
+
+#[tauri::command]
+fn edit_in_text_editor(app: AppHandle, paths: Vec<String>) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        let editor = resolve_text_editor(&app).path.unwrap_or_else(|| PathBuf::from("notepad.exe"));
         for path in &paths {
-            std::process::Command::new("notepad.exe").arg(path).spawn().map_err(|error| error.to_string())?;
+            std::process::Command::new(&editor).arg(path).spawn().map_err(|error| error.to_string())?;
         }
         Ok(())
     }
     #[cfg(target_os = "macos")]
     {
+        let editor = resolve_text_editor(&app).path.unwrap_or_else(|| PathBuf::from("TextEdit"));
         for path in &paths {
-            std::process::Command::new("open").args(["-a", "TextEdit", path]).spawn().map_err(|error| error.to_string())?;
+            std::process::Command::new("open").arg("-a").arg(&editor).arg(path).spawn().map_err(|error| error.to_string())?;
         }
         Ok(())
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        let _ = paths;
+        let _ = (app, paths);
         Err("Editing in a text editor is not supported on this platform".to_string())
     }
 }
@@ -3414,7 +3531,7 @@ pub fn run() {
     let builder = builder.manage(ClipboardState::default());
     builder
         .setup(|app| { watch_drives(app.handle().clone()); Ok(()) })
-        .invoke_handler(tauri::generate_handler![read_directory, rename_entry, delete_entries, restore_entries,create_file, create_folder, create_entry_elevated, rename_entry_elevated, paste_entries_elevated, delete_entries_elevated, show_properties, lockhunter_info, open_in_lockhunter, platform_name, same_volume, edit_in_text_editor, compress_entries, list_open_with_apps, open_with_app, open_with_other_app, list_drives, set_watched_paths, compute_tree_stats, cancel_tree_stats, scan_file_names, stat_entries, known_folders, existing_folders, read_folders_config, write_folders_config, default_folders_config, get_extension_icon, get_heic_thumbnail, get_video_thumbnail, clipboard_write_paths, clipboard_read_paths, scan_paste_conflicts, paste_entries, cancel_file_op])
+        .invoke_handler(tauri::generate_handler![read_directory, rename_entry, delete_entries, restore_entries,create_file, create_folder, create_entry_elevated, rename_entry_elevated, paste_entries_elevated, delete_entries_elevated, show_properties, lockhunter_info, open_in_lockhunter, platform_name, same_volume, text_editor_name, edit_in_text_editor, compress_entries, list_open_with_apps, open_with_app, open_with_other_app, list_drives, set_watched_paths, compute_tree_stats, cancel_tree_stats, scan_file_names, stat_entries, known_folders, existing_folders, read_folders_config, write_folders_config, default_folders_config, get_extension_icon, get_heic_thumbnail, get_video_thumbnail, clipboard_write_paths, clipboard_read_paths, scan_paste_conflicts, paste_entries, cancel_file_op])
         .run(tauri::generate_context!())
         .expect("error while running Rove Explorer");
 }

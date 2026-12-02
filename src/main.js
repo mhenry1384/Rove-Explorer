@@ -549,8 +549,11 @@ function showInvalidNameTip(input) {
   nameTipTimer = setTimeout(hideInvalidNameTip, 6000);
 }
 function hideInvalidNameTip() { clearTimeout(nameTipTimer); document.querySelector('.name-tip')?.remove(); }
-function textEditorLabel() { return platformName === 'macos' ? 'Edit in TextEdit' : 'Edit in Notepad'; }
-const TEXT_EDITOR_EXTENSIONS = new Set(['.txt', '.md', '.lst', '.bat', '.html', '.htm']);
+// The editor the backend picked (settings.json, then Rove Notepad, then the system editor); refreshed after each edit.
+let textEditorName = null;
+function refreshTextEditorName() { invoke('text_editor_name').then((name) => { textEditorName = name; }).catch(() => {}); }
+function textEditorLabel() { return `Edit in ${textEditorName ?? (platformName === 'macos' ? 'TextEdit' : 'Notepad')}`; }
+const TEXT_EDITOR_EXTENSIONS = new Set(['.txt', '.md', '.lst', '.bat', '.html', '.htm', '.json', '.py']);
 function canEditInTextEditor(pane) {
   const entries = selectedFileEntries(pane);
   return (platformName === 'windows' || platformName === 'macos') && entries.length > 0 && entries.every((entry) => entry.kind === 'file' && TEXT_EDITOR_EXTENSIONS.has(extension(entry.name).toLowerCase()));
@@ -1164,6 +1167,7 @@ async function editSelectedInTextEditor(index) {
   const entries = selectedFileEntries(index).filter((entry) => entry.kind === 'file');
   if (!entries.length) return;
   await invoke('edit_in_text_editor', { paths: entries.map((entry) => entry.path) }).catch((error) => console.error('edit_in_text_editor failed', error));
+  refreshTextEditorName();
 }
 
 // Zips the selection into a new archive in the same folder, then starts renaming it as Explorer does.
@@ -1960,6 +1964,7 @@ function drivesTab(drives, savedSelected) {
 async function start() {
   const bookmarks = loadBookmarks().catch((error) => { console.error('loadBookmarks failed', error); return []; });
   invoke('platform_name').then((name) => { platformName = name; }).catch(() => {});
+  refreshTextEditorName();
   invoke('lockhunter_info').then((info) => { lockHunter = info; }).catch(() => {});
   resolveResource('icons/32x32.png').then((path) => { dragIconPath = path; }).catch((error) => console.error('resolveResource failed', error));
   setupExternalDragDrop();
