@@ -254,7 +254,12 @@ function render() {
   // The search box is replaced too, so carry over its focus and cursor the same way.
   const oldSearch = document.activeElement?.matches?.('[data-search-input]') ? document.activeElement : null;
   const searchSnapshot = oldSearch && { pane: oldSearch.closest('.pane')?.dataset.pane, value: oldSearch.value, start: oldSearch.selectionStart, end: oldSearch.selectionEnd };
+  // Fresh <img>/<video> elements start out blank until they decode again (very visible in WebKit on a Mac),
+  // so keep the already-loaded thumbnails and move them into the new markup.
+  const oldThumbs = new Map();
+  document.querySelectorAll('.thumb-img').forEach((el) => { const key = `${el.tagName}|${el.getAttribute('src')}`; if (!oldThumbs.has(key)) oldThumbs.set(key, []); oldThumbs.get(key).push(el); });
   document.querySelector('#app').innerHTML = `<header class="topbar"><div class="brand"><span class="brand-mark">R</span><span>ROVE EXPLORER</span><span class="version-tag">v${APP_VERSION}</span></div><input class="location-input" id="location-input" value="${escapeAttribute(pathValue)}" placeholder="Enter a folder path" aria-label="Current folder path"><label class="hidden-toggle"><input type="checkbox" id="hidden-toggle" ${state.showHidden ? 'checked' : ''}><span>Show hidden</span></label><button class="help-button" data-help-menu title="Help" aria-label="Help">Help</button></header><main class="workspace"><nav class="folder-toolbar" aria-label="Favorite folders">${navHistory}${moveButton}${toolbar}${driveBookmarks}</nav><section class="panes" aria-label="File panes">${state.panes.map(renderPane).join('')}</section></main>`;
+  if (oldThumbs.size) document.querySelectorAll('.thumb-img').forEach((el) => { const reused = oldThumbs.get(`${el.tagName}|${el.getAttribute('src')}`)?.shift(); if (reused) el.replaceWith(reused); });
   const newRename = renameSnapshot && document.querySelector('[data-rename]');
   if (newRename) { newRename.value = renameSnapshot.value; if (renameSnapshot.focused) { newRename.focus(); newRename.setSelectionRange(renameSnapshot.start, renameSnapshot.end); } }
   bindEvents();
