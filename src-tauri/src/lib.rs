@@ -277,7 +277,7 @@ fn readable_rename_error(error: &std::io::Error, is_dir: bool) -> String {
 
 // One thing that went to the trash. `id` is where it sits now on Windows (a $R item in the Recycle
 // Bin) and macOS, and its .trashinfo file elsewhere; `original` is where it came from.
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 struct TrashedItem {
     id: String,
     original: String,
@@ -286,7 +286,7 @@ struct TrashedItem {
 // A deleted path and what Undo needs to put it back. On Windows the trash crate recycles a folder's
 // files one by one and then the (by then empty) folder, so a folder brings several items. `items` is
 // empty when nothing could be found (e.g. a drive without a Recycle Bin deletes outright).
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct TrashedEntry {
     path: String,
     items: Vec<TrashedItem>,
@@ -332,20 +332,12 @@ fn delete_paths(paths: Vec<String>, permanent: bool, progress: &mut Progress) ->
     #[cfg(not(target_os = "macos"))]
     let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|time| time.as_secs() as i64).unwrap_or(0) - 2;
     let mut outcome = DeleteOutcome { trashed: Vec::new(), failures: Vec::new(), cancelled: None };
-    // TEMPORARY delete timing log: tracking down why the delete dialog sometimes stays up far
-    // longer than recycling a few files should take. Remove once that is found.
-    let whole = Instant::now();
-    delete_timing_log(&format!("{} {} item(s)", if permanent { "Deleting" } else { "Recycling" }, paths.len()));
     // Count everything first, so the progress can say how far along it is.
-    let counting = Instant::now();
     let finished_at: Vec<u64> = paths.iter().map(|path| { progress.tally(Path::new(path)); progress.report.total_files }).collect();
-    delete_timing_log(&format!("  counting: {} ms, {} file(s)", counting.elapsed().as_millis(), progress.report.total_files));
     progress.begin();
     for (path, finished_at) in paths.into_iter().zip(finished_at) {
         if progress.cancelled() { break; }
-        let one = Instant::now();
         let result = if permanent { delete_permanently(&path, progress).map(|_| Vec::new()) } else { delete_entry(path.clone(), progress) };
-        delete_timing_log(&format!("  {} ms  {}{}", one.elapsed().as_millis(), path, result.as_ref().err().map(|error| format!("  FAILED: {}", error.replace('\n', " "))).unwrap_or_default()));
         // Like Explorer, a cancelled delete stops where it got to: an item it was partway through
         // isn't a failure, and Undo brings back whatever of it went to the trash.
         if progress.cancelled() && still_exists(Path::new(&path)) {
@@ -361,17 +353,7 @@ fn delete_paths(paths: Vec<String>, permanent: bool, progress: &mut Progress) ->
     if progress.cancelled() { outcome.cancelled = Some(CancelledAt { done_files: progress.report.done_files, total_files: progress.report.total_files }); }
     #[cfg(not(target_os = "macos"))]
     if !permanent { find_trashed_items(&mut outcome.trashed, started); }
-    delete_timing_log(&format!("  total: {} ms{}", whole.elapsed().as_millis(), if outcome.cancelled.is_some() { " (cancelled)" } else { "" }));
     outcome
-}
-
-// TEMPORARY: appends a line to the delete timing log (see delete_paths). Remove with it.
-fn delete_timing_log(line: &str) {
-    use std::io::Write;
-    let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
-    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("rove-explorer-delete-timing.log")) {
-        let _ = writeln!(file, "[{stamp}] {line}");
-    }
 }
 
 fn delete_entry(path: String, progress: &mut Progress) -> Result<Vec<TrashedItem>, String> {
@@ -651,13 +633,35 @@ impl Progress {
     }
 }
 
+// An item in the trash: its id (on Windows, where the $R file sits), where it came from, and when
+// it was deleted (Unix seconds).
+#[cfg(not(target_os = "macos"))]
+struct Recycled { id: String, original: PathBuf, time_deleted: i64 }
+
 #[cfg(not(target_os = "macos"))]
 fn find_trashed_items(trashed: &mut [TrashedEntry], started: i64) {
     if trashed.is_empty() { return; }
-    let listing = Instant::now(); // TEMPORARY delete timing log
-    let listed = trash::os_limited::list();
-    delete_timing_log(&format!("  listing the {TRASH_NAME}: {} ms, {}", listing.elapsed().as_millis(), listed.as_ref().map(|items| format!("{} items in it", items.len())).unwrap_or_else(|error| format!("failed: {error}"))));
-    let Ok(items) = listed else { return };
+    // Listing the Recycle Bin through the shell takes seconds once it holds a thousand or so items
+    // (14.5 s for 1049), so on Windows its records are read straight off the disk. The shell list
+    // stays as a fallback, should that miss anything (e.g. a drive mounted in a folder).
+    #[cfg(windows)]
+    {
+        let items = recycled_since(trashed, started);
+        if match_trashed(trashed, &items, started) { return; }
+    }
+    let Ok(items) = trash::os_limited::list() else { return };
+    let items: Vec<Recycled> = items
+        .into_iter()
+        .map(|item| Recycled { original: item.original_path(), id: item.id.to_string_lossy().into_owned(), time_deleted: item.time_deleted })
+        .collect();
+    match_trashed(trashed, &items, started);
+}
+
+// Fills in what went into the trash for each entry. False if an entry that was fully recycled
+// matched nothing.
+#[cfg(not(target_os = "macos"))]
+fn match_trashed(trashed: &mut [TrashedEntry], items: &[Recycled], started: i64) -> bool {
+    let mut all_found = true;
     for entry in trashed.iter_mut() {
         let root = comparable_path(Path::new(&entry.path));
         let inside = format!("{root}{}", std::path::MAIN_SEPARATOR);
@@ -665,10 +669,55 @@ fn find_trashed_items(trashed: &mut [TrashedEntry], started: i64) {
         entry.items = items
             .iter()
             .filter(|item| item.time_deleted >= started)
-            .filter(|item| { let original = comparable_path(&item.original_path()); original == root || original.starts_with(&inside) })
-            .map(|item| TrashedItem { id: item.id.to_string_lossy().into_owned(), original: item.original_path().to_string_lossy().into_owned() })
+            .filter(|item| { let original = comparable_path(&item.original); original == root || original.starts_with(&inside) })
+            .map(|item| TrashedItem { id: item.id.clone(), original: item.original.to_string_lossy().into_owned() })
             .collect();
+        if entry.items.is_empty() && !entry.partial { all_found = false; }
     }
+    all_found
+}
+
+// Windows keeps a small $I file beside each recycled item ($R...) in <drive>\$Recycle.Bin\<user
+// SID>, recording where it came from and when it was deleted. Only the drives these paths are on
+// are looked at, and only $I files written since the delete began are read.
+#[cfg(windows)]
+fn recycled_since(trashed: &[TrashedEntry], started: i64) -> Vec<Recycled> {
+    let since = std::time::UNIX_EPOCH + std::time::Duration::from_secs(started.max(0) as u64);
+    let drives: std::collections::BTreeSet<PathBuf> =
+        trashed.iter().filter_map(|entry| Path::new(&entry.path).ancestors().last().map(Path::to_path_buf)).collect();
+    let mut found = Vec::new();
+    for drive in drives {
+        // One folder per user; other users' can't be opened and are skipped.
+        let Ok(users) = fs::read_dir(drive.join("$Recycle.Bin")) else { continue };
+        for user in users.flatten() {
+            let Ok(records) = fs::read_dir(user.path()) else { continue };
+            for record in records.flatten() {
+                let name = record.file_name().to_string_lossy().into_owned();
+                let Some(suffix) = name.strip_prefix("$I") else { continue };
+                if !record.metadata().and_then(|metadata| metadata.modified()).is_ok_and(|time| time >= since) { continue; }
+                let Some((time_deleted, original)) = fs::read(record.path()).ok().and_then(|bytes| read_recycle_record(&bytes)) else { continue };
+                let id = record.path().with_file_name(format!("$R{suffix}")).to_string_lossy().into_owned();
+                found.push(Recycled { id, original: PathBuf::from(original), time_deleted });
+            }
+        }
+    }
+    found
+}
+
+// A $I file: version (8 bytes), size (8), deletion time as a FILETIME (8), then the original path
+// in UTF-16: a fixed 260 characters in version 1 (Vista to 8.1), or a 4-byte character count and
+// that many characters in version 2 (Windows 10 on).
+#[cfg(windows)]
+fn read_recycle_record(bytes: &[u8]) -> Option<(i64, String)> {
+    let number = |range: std::ops::Range<usize>| bytes.get(range).map(|slice| slice.iter().rev().fold(0u64, |value, &byte| value << 8 | byte as u64));
+    let path = match number(0..8)? {
+        1 => bytes.get(24..24 + 520)?,
+        2 => { let length = number(24..28)? as usize; bytes.get(28..28 + length * 2)? }
+        _ => return None,
+    };
+    let filetime = number(16..24)? as i64;
+    let wide: Vec<u16> = path.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).take_while(|&unit| unit != 0).collect();
+    Some((filetime / 10_000_000 - 11_644_473_600, String::from_utf16_lossy(&wide)))
 }
 
 // Windows paths ignore case and accept either slash.
@@ -2468,6 +2517,30 @@ mod paste_entries_tests {
         assert_eq!(fs::read_to_string(sandbox.path("note.txt")).unwrap(), "keep me");
         assert!(sandbox.path("pix").join("photo.jpg").exists());
         assert!(sandbox.path("pix").join("trip").join("beach.jpg").exists());
+    }
+
+    // The quick read of the $I files must find just what the shell's own listing finds.
+    #[cfg(windows)]
+    #[test]
+    fn recycle_bin_records_match_the_shell_listing() {
+        let sandbox = Sandbox::new("delete-records");
+        fs::write(sandbox.path("one.txt"), b"1").unwrap();
+        fs::create_dir_all(sandbox.path("dir").join("sub")).unwrap();
+        fs::write(sandbox.path("dir").join("sub").join("two.txt"), b"2").unwrap();
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 - 2;
+        let paths = ["one.txt", "dir"].map(|name| sandbox.path(name).to_string_lossy().to_string()).to_vec();
+        let outcome = delete_paths(paths, false, &mut Progress::silent());
+        let mut quick: Vec<_> = outcome.trashed.clone();
+        let records = recycled_since(&quick, started);
+        assert!(match_trashed(&mut quick, &records, started));
+        let shell: Vec<Recycled> = trash::os_limited::list().unwrap().into_iter()
+            .map(|item| Recycled { original: item.original_path(), id: item.id.to_string_lossy().into_owned(), time_deleted: item.time_deleted }).collect();
+        let mut slow = outcome.trashed.clone();
+        match_trashed(&mut slow, &shell, started);
+        let ids = |entries: &[TrashedEntry]| { let mut ids: Vec<_> = entries.iter().flat_map(|entry| entry.items.iter().map(|item| (item.id.to_lowercase(), item.original.to_lowercase()))).collect(); ids.sort(); ids };
+        assert_eq!(ids(&quick), ids(&slow));
+        restore_entries(outcome.trashed).unwrap();
+        assert!(sandbox.path("dir").join("sub").join("two.txt").exists());
     }
 
     #[test]
