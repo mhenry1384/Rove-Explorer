@@ -7,5 +7,5 @@
   { "path": "{videos}" },
   { "path": "{onedrive}" },
   { "path": "{gdrive}" },
-  { "path": "{downloads}/Pixel 6a Sync", "name": "Pixel 6a Sync", "icon": "android-phone" }
+  { "path": "{downloads}/Pixel 11 Pro Sync", "name": "Pixel 11 Pro Sync", "icon": "android-phone" }
 ]
