@@ -848,7 +848,10 @@ async function navigatePath(path) {
   await navigateTabTo(state.activePane, normalized);
 }
 
-function startRename(index, entry) { state.activePane = index; state.editing = { pane: index, entryId: entry.id, original: entry.name }; render(); const input = document.querySelector('[data-rename]'); input?.focus(); input?.select(); }
+function startRename(index, entry) { state.activePane = index; state.editing = { pane: index, entryId: entry.id, original: entry.name }; render(); const input = document.querySelector('[data-rename]'); if (!input) return; input.focus();
+  // Like Explorer, select a file's name without its extension (folders and dotfiles like ".gitignore" select it all).
+  const dot = entry.kind === 'file' ? entry.name.lastIndexOf('.') : -1;
+  if (dot > 0) input.setSelectionRange(0, dot); else input.select(); }
 
 function cancelRename() { hideInvalidNameTip(); state.editing = null; render(); }
 
