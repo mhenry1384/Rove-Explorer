@@ -130,7 +130,7 @@ async function resolveFolderPath(path) { return path.startsWith('~') ? joinPath(
 // Each bookmark is { path, name?, icon? }; name defaults to the folder name and icon to a guess from it.
 // A path can start with a folder looked up on this computer, such as {pictures} or {onedrive}; one that
 // finds several folders (a OneDrive per account) becomes a bookmark for each. Bookmarks whose folder
-// doesn't exist on this computer are left out. The list is the per-user folders.json (Help > Edit Favorite
+// doesn't exist on this computer are left out. The list is the per-user folders.json (Menu > Edit Favorite
 // Folders); if that doesn't parse, the bundled default is used instead.
 async function configuredFolders() {
   const { contents } = await invoke('read_folders_config');
@@ -258,7 +258,7 @@ function render() {
   // so keep the already-loaded thumbnails and move them into the new markup.
   const oldThumbs = new Map();
   document.querySelectorAll('.thumb-img').forEach((el) => { const key = `${el.tagName}|${el.getAttribute('src')}`; if (!oldThumbs.has(key)) oldThumbs.set(key, []); oldThumbs.get(key).push(el); });
-  document.querySelector('#app').innerHTML = `<header class="topbar"><div class="brand"><span class="brand-mark">R</span><span>ROVE EXPLORER</span><span class="version-tag">v${APP_VERSION}</span></div><input class="location-input" id="location-input" value="${escapeAttribute(pathValue)}" placeholder="Enter a folder path" aria-label="Current folder path"><label class="hidden-toggle"><input type="checkbox" id="hidden-toggle" ${state.showHidden ? 'checked' : ''}><span>Show hidden</span></label><button class="help-button" data-help-menu title="Help" aria-label="Help">Help</button></header><main class="workspace"><nav class="folder-toolbar" aria-label="Favorite folders">${navHistory}${moveButton}${toolbar}${driveBookmarks}</nav><section class="panes" aria-label="File panes">${state.panes.map(renderPane).join('')}</section></main>`;
+  document.querySelector('#app').innerHTML = `<header class="topbar"><div class="brand"><span class="brand-mark">R</span><span>ROVE EXPLORER</span><span class="version-tag">v${APP_VERSION}</span></div><input class="location-input" id="location-input" value="${escapeAttribute(pathValue)}" placeholder="Enter a folder path" aria-label="Current folder path"><label class="hidden-toggle"><input type="checkbox" id="hidden-toggle" ${state.showHidden ? 'checked' : ''}><span>Show hidden</span></label><button class="help-button" data-menu title="Menu" aria-label="Menu">Menu</button></header><main class="workspace"><nav class="folder-toolbar" aria-label="Favorite folders">${navHistory}${moveButton}${toolbar}${driveBookmarks}</nav><section class="panes" aria-label="File panes">${state.panes.map(renderPane).join('')}</section></main>`;
   if (oldThumbs.size) document.querySelectorAll('.thumb-img').forEach((el) => { const reused = oldThumbs.get(`${el.tagName}|${el.getAttribute('src')}`)?.shift(); if (reused) el.replaceWith(reused); });
   const newRename = renameSnapshot && document.querySelector('[data-rename]');
   if (newRename) { newRename.value = renameSnapshot.value; if (renameSnapshot.focused) { newRename.focus(); newRename.setSelectionRange(renameSnapshot.start, renameSnapshot.end); } }
@@ -531,7 +531,7 @@ async function showFoldersEditor() {
   });
   text.focus();
 }
-async function showHelpMenu(button) {
+async function showMainMenu(button) {
   const rect = button.getBoundingClientRect();
   const items = await Promise.all([MenuItem.new({ text: 'Keyboard Shortcuts', accelerator: 'F1', action: showShortcuts }), MenuItem.new({ text: 'Edit Favorite Folders…', action: showFoldersEditor }), MenuItem.new({ text: 'About Rove Explorer', action: showAbout })]);
   await (await Menu.new({ items })).popup(new LogicalPosition(rect.left, rect.bottom));
@@ -1874,7 +1874,7 @@ function bindEvents() {
   document.querySelector('[data-go-back]')?.addEventListener('click', () => goBack(state.activePane));
   document.querySelector('[data-go-forward]')?.addEventListener('click', () => goForward(state.activePane));
   document.querySelector('[data-move-to-other-pane]')?.addEventListener('click', () => moveSelectedToOtherPane().catch((error) => console.error('move to other pane failed', error)));
-  document.querySelector('[data-help-menu]').addEventListener('click', (event) => showHelpMenu(event.currentTarget));
+  document.querySelector('[data-menu]').addEventListener('click', (event) => showMainMenu(event.currentTarget));
   document.querySelector('#hidden-toggle').addEventListener('change', async (event) => { state.showHidden = event.currentTarget.checked; await Promise.all(state.panes.flatMap((pane) => pane.tabs.filter((tab) => tab.path).map(async (tab) => { tab.entries = await load(tab.path); }))); state.panes.forEach((pane) => { const tab = currentTab(pane); if (tab?.view === 'search' && tab.searchState?.status === 'done') rescanSearch(tab); }); render(); });
   const locationInput = document.querySelector('#location-input');
   // Select everything on focus; the mouseup that follows a click-to-focus would otherwise drop the selection to a caret.

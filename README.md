@@ -58,7 +58,7 @@ A Mac build has to be made on a Mac. Install the Xcode command line tools (`xcod
 
 The build is unsigned, so the first launch is blocked by Gatekeeper: right-click the app and choose **Open**, or run `xattr -cr "Rove Explorer.app"`. macOS then asks for access to Desktop/Documents/Downloads the first time each is opened, and for permission to control Finder the first time Get Info is used.
 
-On a Mac the shortcuts follow Finder: ⌘⌫ moves to the Trash, ⌥⌘⌫ deletes permanently, ⌘[ / ⌘] go back and forward, ⌘↑ goes up a level and ⌘↓ opens. **Help → Keyboard Shortcuts** (or F1) lists them all.
+On a Mac the shortcuts follow Finder: ⌘⌫ moves to the Trash, ⌥⌘⌫ deletes permanently, ⌘[ / ⌘] go back and forward, ⌘↑ goes up a level and ⌘↓ opens. **Menu → Keyboard Shortcuts** (or F1) lists them all.
 
 Other scripts:
 
@@ -70,7 +70,7 @@ pnpm preview  # Preview the built frontend
 
 ## Configuration
 
-Bookmarks shown in the folder toolbar are defined in [`config/folders.json`](config/folders.json) as `{ "path", "name", "icon" }` entries. A path can start with a folder the app looks up on the current computer: `{desktop}`, `{documents}`, `{downloads}`, `{pictures}`, `{music}`, `{videos}`, `{onedrive}` (every signed-in OneDrive account) or `{gdrive}` (Google Drive's My Drive folder, mirrored or streamed), e.g. `{downloads}/Phone Sync`. Paths can also use `~` for the user's home directory. Bookmarks whose folder doesn't exist on the computer are hidden, so the same file works on any machine. `icon` names an SVG in `public/folder-icons/` (without the extension); `name` and `icon` are optional and default to the folder name and an icon matching the `{folder}` or the folder name. Each user has their own copy, `folders.json` in the app's config folder (`%APPDATA%\com.roveexplorer.app` on Windows, `~/Library/Application Support/com.roveexplorer.app` on macOS), so reinstalling the app leaves it alone. It's created from `config/folders.json` the first time the app runs, and **Help > Edit Favorite Folders…** opens it in a small editor that can also restore that default.
+Bookmarks shown in the folder toolbar are defined in [`config/folders.json`](config/folders.json) as `{ "path", "name", "icon" }` entries. A path can start with a folder the app looks up on the current computer: `{desktop}`, `{documents}`, `{downloads}`, `{pictures}`, `{music}`, `{videos}`, `{onedrive}` (every signed-in OneDrive account) or `{gdrive}` (Google Drive's My Drive folder, mirrored or streamed), e.g. `{downloads}/Phone Sync`. Paths can also use `~` for the user's home directory. Bookmarks whose folder doesn't exist on the computer are hidden, so the same file works on any machine. `icon` names an SVG in `public/folder-icons/` (without the extension); `name` and `icon` are optional and default to the folder name and an icon matching the `{folder}` or the folder name. Each user has their own copy, `folders.json` in the app's config folder (`%APPDATA%\com.roveexplorer.app` on Windows, `~/Library/Application Support/com.roveexplorer.app` on macOS), so reinstalling the app leaves it alone. It's created from `config/folders.json` the first time the app runs, and **Menu > Edit Favorite Folders…** opens it in a small editor that can also restore that default.
 
 ## Project structure
 

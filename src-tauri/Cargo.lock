@@ -3411,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "rove-explorer"
-version = "18.0.0"
+version = "19.0.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
