@@ -2239,6 +2239,27 @@ fn unique_destination(dest_dir: &Path, name: &str) -> std::path::PathBuf {
     }
 }
 
+// Whether `target` already holds the same file as `source`: two different files with identical
+// contents. Pasting it there again would only make a pointless "- Copy" (or ask about a
+// conflict that isn't one). The same file reached twice (e.g. pasted into its own folder) is
+// not a match, so a copy-paste into the same folder still duplicates it.
+fn already_there(source: &Path, target: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(source_meta), Ok(target_meta)) = (fs::metadata(source), fs::metadata(target)) else { return false };
+    if !source_meta.is_file() || !target_meta.is_file() || source_meta.len() != target_meta.len() { return false; }
+    match (fs::canonicalize(source), fs::canonicalize(target)) {
+        (Ok(a), Ok(b)) if a != b => {}
+        _ => return false,
+    }
+    let (Ok(mut a), Ok(mut b)) = (fs::File::open(source), fs::File::open(target)) else { return false };
+    let (mut buf_a, mut buf_b) = (vec![0u8; 256 * 1024], vec![0u8; 256 * 1024]);
+    loop {
+        let Ok(read) = a.read(&mut buf_a) else { return false };
+        if read == 0 { return true; }
+        if b.read_exact(&mut buf_b[..read]).is_err() || buf_a[..read] != buf_b[..read] { return false; }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum ConflictResolution {
     Replace,
@@ -2258,7 +2279,7 @@ fn plan_merge_conflicts(source: &Path, dest: &Path, conflicts: &mut Vec<std::pat
             if target.is_dir() {
                 plan_merge_conflicts(&entry_path, &target, conflicts);
             }
-        } else if target.exists() {
+        } else if target.exists() && !already_there(&entry_path, &target) {
             conflicts.push(target);
         }
     }
@@ -2294,6 +2315,12 @@ fn merge_dir_recursive(source: &Path, dest: &Path, cut: bool, resolution: Confli
             merge_dir_recursive(&entry_path, &target, cut, resolution, progress)?;
             if cut {
                 let _ = fs::remove_dir(&entry_path);
+            }
+        } else if already_there(&entry_path, &target) {
+            // Nothing to copy; a move just drops the now-redundant source.
+            progress.step(&entry_path, 1, entry.metadata().map(|metadata| metadata.len()).unwrap_or(0));
+            if cut {
+                fs::remove_file(&entry_path)?;
             }
         } else if target.exists() {
             if resolution == ConflictResolution::Replace {
@@ -2379,6 +2406,15 @@ fn paste_items(paths: &[String], dest: &Path, cut: bool, conflict_resolution: Op
             merge_dir_recursive(source, &existing_target, cut, resolution, progress)?;
             if cut {
                 let _ = fs::remove_dir(source);
+            }
+            results.push(existing_target.to_string_lossy().to_string());
+            continue;
+        }
+        if already_there(source, &existing_target) {
+            // The same file is already here, so there's nothing to copy (and a move just drops the source).
+            if paste_copies(source, dest, cut) { progress.step(source, 1, fs::metadata(source).map(|metadata| metadata.len()).unwrap_or(0)); }
+            if cut {
+                fs::remove_file(source)?;
             }
             results.push(existing_target.to_string_lossy().to_string());
             continue;
@@ -2851,6 +2887,38 @@ mod paste_entries_tests {
         assert_eq!(result, vec![sandbox.path("a - Copy.txt").to_string_lossy().to_string()]);
         assert!(sandbox.path("a.txt").exists());
         assert_eq!(fs::read_to_string(sandbox.path("a - Copy.txt")).unwrap(), "hello");
+    }
+
+    #[test]
+    fn copy_paste_skips_a_file_already_in_the_destination_with_the_same_contents() {
+        let source_sandbox = Sandbox::new("identical-source");
+        let dest_sandbox = Sandbox::new("identical-dest");
+        fs::write(source_sandbox.path("a.txt"), b"hello").unwrap();
+        fs::write(dest_sandbox.path("a.txt"), b"hello").unwrap();
+        fs::write(source_sandbox.path("b.txt"), b"new version").unwrap();
+        fs::write(dest_sandbox.path("b.txt"), b"old version").unwrap();
+        let paths = vec![source_sandbox.path("a.txt").to_string_lossy().to_string(), source_sandbox.path("b.txt").to_string_lossy().to_string()];
+        let result = paste_paths(paths, dest_sandbox.dir.to_string_lossy().to_string(), false, None, &mut Progress::silent()).unwrap();
+        assert_eq!(result, vec![dest_sandbox.path("a.txt").to_string_lossy().to_string(), dest_sandbox.path("b - Copy.txt").to_string_lossy().to_string()]);
+        assert!(!dest_sandbox.path("a - Copy.txt").exists());
+        assert_eq!(fs::read_to_string(dest_sandbox.path("b - Copy.txt")).unwrap(), "new version");
+    }
+
+    #[test]
+    fn identical_files_are_not_merge_conflicts() {
+        let source_sandbox = Sandbox::new("identical-merge-source");
+        let dest_sandbox = Sandbox::new("identical-merge-dest");
+        fs::create_dir_all(source_sandbox.path("folder")).unwrap();
+        fs::create_dir_all(dest_sandbox.path("folder")).unwrap();
+        fs::write(source_sandbox.path("folder/same.txt"), b"same").unwrap();
+        fs::write(dest_sandbox.path("folder/same.txt"), b"same").unwrap();
+        fs::write(source_sandbox.path("folder/clash.txt"), b"source").unwrap();
+        fs::write(dest_sandbox.path("folder/clash.txt"), b"dest!!").unwrap();
+        let conflicts = scan_paste_conflicts(vec![source_sandbox.path("folder").to_string_lossy().to_string()], dest_sandbox.dir.to_string_lossy().to_string()).unwrap();
+        assert_eq!(conflicts, vec![dest_sandbox.dir.join("folder").join("clash.txt").to_string_lossy().to_string()]);
+        paste_paths(vec![source_sandbox.path("folder").to_string_lossy().to_string()], dest_sandbox.dir.to_string_lossy().to_string(), true, Some("skip".to_string()), &mut Progress::silent()).unwrap();
+        assert!(!source_sandbox.path("folder/same.txt").exists(), "a move drops a source that's already at the destination");
+        assert_eq!(fs::read_to_string(source_sandbox.path("folder/clash.txt")).unwrap(), "source");
     }
 
     #[test]
